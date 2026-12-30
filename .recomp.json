@@ -1,0 +1,10 @@
+{
+  "name": "Cruis'n Exotica Recomp",
+  "version": "1.0.0",
+  "rom_title": "Cruis'n Exotica (USA)",
+  "rom_id": "NXOE",
+  "rom_size": 16777216,
+  "rom_sha256": "d26ecb1b3a3dc965acc1063cc243ab573bf5ffca310e96aff2f6d2265a49f0b1",
+  "gfx_ucode": "F3DEX2 2.08",
+  "audio_ucode": "N_Audio (n_aspMain)"
+}
