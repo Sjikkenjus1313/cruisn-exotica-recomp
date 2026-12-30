@@ -301,14 +301,14 @@ static uint64_t get_os_time_ticks() {
 }
 
 // ============================================================================
-// Save-Safe Unlockables & Live N_Audio Jukebox Bridge
+// Save-Safe Unlockables & Live N_Audio Playable Album Jukebox Bridge
 // ============================================================================
-static bool g_prev_jb_active = false;
-static uint32_t g_saved_song_id = 1;
+static std::atomic<bool> g_ai_paused{false};
+void set_ai_paused(bool paused);
 static int g_prev_exotic_override = 0;
 
-static void sync_exotica_unlockables_and_jukebox(uint8_t* rdram) {
-    // 1) Save-Safe Unlockables (native RAM cheat flags — NEVER modifies EEPROM 0x800BE7E0!)
+static void sync_exotica_unlockables(uint8_t* rdram) {
+    // Save-Safe Unlockables (native RAM cheat flags — NEVER modifies EEPROM 0x800BE7E0!)
     w_u8(rdram, 0x8004F0F0u, qol::g_settings.unlock_secret_cars ? 1u : 0u);  // All 28 Vehicles (12 + 16 Secret)
     w_u8(rdram, 0x8004F0F1u, qol::g_settings.unlock_tracks ? 1u : 0u);       // All 12 Exotic Worlds (36 Segments)
     int ex_ov = qol::g_settings.exotic_mode;
@@ -318,44 +318,180 @@ static void sync_exotica_unlockables_and_jukebox(uint8_t* rdram) {
         w_u8(rdram, 0x8004F0F8u, 0u);
     }
     g_prev_exotic_override = ex_ov;
+}
 
-    // 2) Live Authentic N_Audio Jukebox (10 Tracks: song_id = 1..10 at 0x8004DEA0)
-    bool jb_active = qol::g_jukebox.active.load(std::memory_order_acquire);
-    if (jb_active && !g_prev_jb_active) {
-        uint32_t cur = r_u32(rdram, 0x8004DE88u);
-        g_saved_song_id = (cur >= 1 && cur <= 10) ? cur : 1u;
-    } else if (!jb_active && g_prev_jb_active) {
-        // Leaving Jukebox -> restore music unmuted & previous track
-        w_u32(rdram, 0x80067BA4u, 0u);
-        if (qol::g_jukebox.playing.load(std::memory_order_relaxed)) {
-            w_u32(rdram, 0x8004DE88u, 0u);
-            w_u32(rdram, 0x8004DE84u, g_saved_song_id);
+// Pause gameplay cleanly on the Main Game Thread while ESC menu is open,
+// while keeping the N_Audio thread + func_80004540 live for Playable Album Jukebox!
+static thread_local uint32_t t_os_thread_entry = 0;
+static thread_local bool t_in_pause_menu = false;
+
+static void pause_menu_with_jukebox(uint8_t* rdram, uint32_t caller_sp) {
+    struct ReentryGuard {
+        ReentryGuard() { t_in_pause_menu = true; }
+        ~ReentryGuard() { t_in_pause_menu = false; }
+    } guard;
+    set_ai_paused(true);
+    cw_audio::output().set_paused(true);
+
+    bool jukebox_took_over = false;
+    bool audio_unpaused = false;
+    uint32_t saved_song = 1u;
+    uint32_t saved_stop = 0u;
+    uint32_t saved_mute_bgm = 0u;
+    uint32_t saved_mute_sfx = 0u;
+    uint32_t saved_target_vol = 0x7FFFu;
+    int cur_track_idx = -1;
+    uint32_t cur_dur_ms = 120000u;
+    auto track_start_tp = std::chrono::steady_clock::now();
+    auto next_tick = std::chrono::steady_clock::now();
+
+    const uint32_t safe_sp = (caller_sp >= 0x80010000u && caller_sp < 0x807FFF00u)
+                             ? ((caller_sp - 0x80u) & ~7u)
+                             : 0x80067A00u;
+
+    auto tick_music_mgr = [&]() {
+        if (g_aud_tasks.load(std::memory_order_relaxed) == 0) return;
+        recomp_context mctx{};
+        mctx.r29 = S32(safe_sp);
+        func_80004540(rdram, &mctx);
+    };
+
+    auto start_track = [&](int idx, bool is_auto_advance) {
+        if (g_aud_tasks.load(std::memory_order_relaxed) == 0) return;
+        idx = std::clamp(idx, 0, qol::kJukeboxTrackCount - 1);
+        uint32_t song_id = static_cast<uint32_t>(idx + 1);
+        if (!jukebox_took_over) {
+            uint32_t cur = r_u32(rdram, 0x8004DE88u);
+            saved_song = (cur >= 1 && cur <= 10) ? cur : 1u;
+            saved_stop = r_u32(rdram, 0x8004DE9Cu);
+            saved_mute_bgm = r_u32(rdram, 0x80067BA4u);
+            saved_mute_sfx = r_u32(rdram, 0x800BE940u);
+            saved_target_vol = r_u32(rdram, 0x8004DE8Cu);
+            jukebox_took_over = true;
+        }
+        w_u8(rdram,  0x8007F850u, 0u);          // Ensure audio subsystem active
+        w_u32(rdram, 0x800BE940u, 1u);          // Mute SFX while listening to Jukebox
+        w_u32(rdram, 0x8004DE9Cu, 0u);          // Clear stop_music flag so func_80004540 loads song
+        w_u32(rdram, 0x80067BA4u, 0u);          // Unmute BGM
+        if (r_u32(rdram, 0x8004DE8Cu) < 0x4000u) {
+            w_u32(rdram, 0x8004DE8Cu, 0x7FFFu); // Ensure full audible music volume
+        }
+        w_u32(rdram, 0x8004DE90u, 0u);          // Instant cut of old track so new song loads right away
+        w_u32(rdram, 0x8004DE88u, 0u);          // Force reload even if re-selecting same track
+        w_u32(rdram, 0x8004DE84u, song_id);     // Queue song for func_80004540
+        tick_music_mgr();
+
+        cur_track_idx = idx;
+        cur_dur_ms = qol::JukeboxState::effective_track_duration_ms(idx);
+        track_start_tp = std::chrono::steady_clock::now();
+        qol::g_jukebox.playing_idx.store(idx, std::memory_order_relaxed);
+        qol::g_jukebox.duration_ms.store(cur_dur_ms, std::memory_order_relaxed);
+        qol::g_jukebox.elapsed_ms.store(0u, std::memory_order_relaxed);
+        qol::g_jukebox.playing.store(true, std::memory_order_relaxed);
+        if (is_auto_advance) {
+            qol::g_jukebox.auto_sync_idx.store(idx, std::memory_order_release);
+        }
+        if (!audio_unpaused) {
+            set_ai_paused(false);
+            cw_audio::output().set_paused(false);
+            audio_unpaused = true;
+            next_tick = std::chrono::steady_clock::now();
+        }
+        std::printf("[Jukebox] %s #%02d: %s (song_id=%u, dur=%us, mode=%s)\n",
+                    is_auto_advance ? "Auto-Next" : "Playing",
+                    idx + 1, qol::kJukeboxTracks[idx].title, song_id,
+                    cur_dur_ms / 1000u,
+                    qol::g_jukebox.album_mode.load(std::memory_order_relaxed) ? "ALBUM" : "REPEAT");
+        std::fflush(stdout);
+    };
+
+    auto stop_track = [&]() {
+        if (jukebox_took_over) {
+            w_u32(rdram, 0x80067BA4u, 1u);
+            w_u32(rdram, 0x8004DE90u, 0u);
+            tick_music_mgr();
         }
         qol::g_jukebox.playing.store(false, std::memory_order_relaxed);
         qol::g_jukebox.playing_idx.store(-1, std::memory_order_relaxed);
-    }
-    g_prev_jb_active = jb_active;
+        qol::g_jukebox.elapsed_ms.store(0u, std::memory_order_relaxed);
+        cur_track_idx = -1;
+        if (audio_unpaused) {
+            set_ai_paused(true);
+            cw_audio::output().set_paused(true);
+            audio_unpaused = false;
+        }
+    };
 
-    int cmd = qol::g_jukebox.pending_cmd.exchange(0, std::memory_order_acq_rel);
-    if (cmd == 1) {
-        int idx = std::clamp(qol::g_jukebox.pending_track.load(std::memory_order_relaxed),
-                             0, qol::kJukeboxTrackCount - 1);
-        uint32_t song_id = static_cast<uint32_t>(idx + 1);
-        w_u32(rdram, 0x80067BA4u, 0u);         // Unmute music
-        w_u32(rdram, 0x8004DE88u, 0u);         // Force reload even if same track
-        w_u32(rdram, 0x8004DE84u, song_id);    // Queue song for func_80004540 on main thread!
-        qol::g_jukebox.playing_idx.store(idx, std::memory_order_relaxed);
-        qol::g_jukebox.playing.store(true, std::memory_order_relaxed);
-        std::printf("[Jukebox] Playing #%02d: %s (song_id=%u)\n",
-                    idx + 1, qol::kJukeboxTracks[idx].title, song_id);
-        std::fflush(stdout);
-    } else if (cmd == 2) {
-        w_u32(rdram, 0x80067BA4u, 1u);         // Mute / fade out music smoothly via func_80004540
+    while (qol::g_menu_open.load(std::memory_order_acquire) && g_running.load(std::memory_order_acquire)) {
+        sync_exotica_unlockables(rdram);
+        const bool jb_open = qol::g_jukebox.active.load(std::memory_order_acquire);
+        if (!jb_open) {
+            if (audio_unpaused || qol::g_jukebox.playing.load(std::memory_order_relaxed)) {
+                stop_track();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+
+        int cmd = qol::g_jukebox.pending_cmd.exchange(0, std::memory_order_acq_rel);
+        if (cmd == 1) {
+            start_track(qol::g_jukebox.pending_track.load(std::memory_order_relaxed), false);
+        } else if (cmd == 2) {
+            stop_track();
+            std::printf("[Jukebox] Stopped.\n");
+            std::fflush(stdout);
+        }
+
+        if (audio_unpaused && cur_track_idx >= 0) {
+            auto now = std::chrono::steady_clock::now();
+            uint32_t el_ms = static_cast<uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - track_start_tp).count());
+            qol::g_jukebox.elapsed_ms.store(el_ms, std::memory_order_relaxed);
+
+            bool song_ended_early = (el_ms >= 5000u &&
+                                     r_u32(rdram, 0x80069CE8u) == 0u &&
+                                     r_u32(rdram, 0x8004DE84u) == 0u);
+            if (el_ms >= cur_dur_ms || song_ended_early) {
+                if (qol::g_jukebox.album_mode.load(std::memory_order_relaxed)) {
+                    int next_idx = (cur_track_idx + 1) % qol::kJukeboxTrackCount;
+                    start_track(next_idx, true);
+                } else if (song_ended_early) {
+                    start_track(cur_track_idx, false);
+                } else {
+                    track_start_tp = now;
+                    qol::g_jukebox.elapsed_ms.store(0u, std::memory_order_relaxed);
+                }
+            }
+
+            if (now >= next_tick) {
+                tick_music_mgr();
+                next_tick += std::chrono::microseconds(16667);
+                if (now - next_tick > std::chrono::milliseconds(60)) {
+                    next_tick = now + std::chrono::microseconds(16667);
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
+    }
+
+    if (jukebox_took_over && g_running.load(std::memory_order_acquire)) {
+        w_u32(rdram, 0x800BE940u, saved_mute_sfx);
+        w_u32(rdram, 0x80067BA4u, saved_mute_bgm);
+        w_u32(rdram, 0x8004DE9Cu, saved_stop);
+        w_u32(rdram, 0x8004DE8Cu, saved_target_vol);
+        w_u32(rdram, 0x8004DE90u, 0u);
+        w_u32(rdram, 0x8004DE88u, 0u);
+        w_u32(rdram, 0x8004DE84u, saved_song);
         qol::g_jukebox.playing.store(false, std::memory_order_relaxed);
         qol::g_jukebox.playing_idx.store(-1, std::memory_order_relaxed);
-        std::printf("[Jukebox] Stopped.\n");
-        std::fflush(stdout);
+        qol::g_jukebox.elapsed_ms.store(0u, std::memory_order_relaxed);
     }
+
+    set_ai_paused(false);
+    cw_audio::output().set_paused(false);
 }
 
 // ============================================================================
@@ -365,14 +501,14 @@ static std::mutex g_sp_mtx;
 static std::mutex g_aud_mtx;
 static uint32_t g_loaded_task_vram = 0;
 
-static void execute_sp_task(uint8_t* rdram, uint32_t task_vram) {
+static void execute_sp_task(uint8_t* rdram, uint32_t task_vram, uint32_t caller_sp) {
     if (task_vram == 0) return;
     uint32_t type      = r_u32(rdram, task_vram + 0x00u);
     uint32_t data_ptr  = r_u32(rdram, task_vram + 0x30u);
     uint32_t data_size = r_u32(rdram, task_vram + 0x34u);
 
     if (type == 1u) {  // M_GFXTASK (F3DEX2)
-        sync_exotica_unlockables_and_jukebox(rdram);
+        sync_exotica_unlockables(rdram);
         if ((data_ptr & 0xFF000000u) == 0x80000000u) {
             std::lock_guard<std::mutex> lk(g_sp_mtx);
             // Determine racing state dynamically after DL execution: start with seg=3 (menu) and upgrade if heavy 3D scene
@@ -508,6 +644,7 @@ extern "C" void func_80043540(uint8_t* rdram, recomp_context* ctx) {
                 d.id, d.entry, d.arg, d.sp);
     std::fflush(stdout);
     std::thread([rdram, fn, d]() {
+        t_os_thread_entry = d.entry;
         recomp_context tctx{};
         tctx.r4  = S32(d.arg);
         tctx.r29 = S32(d.sp);
@@ -633,6 +770,14 @@ extern "C" void func_80042170(uint8_t* rdram, recomp_context* ctx) {
     uint32_t mq      = static_cast<uint32_t>(ctx->r4);
     uint32_t msg_ptr = static_cast<uint32_t>(ctx->r5);
     int32_t  flag    = static_cast<int32_t>(ctx->r6);
+    // Pause ONLY the Main Game Thread (0x80015C6C) while ESC menu is open,
+    // leaving Scheduler (0x8002FD50) and N_Audio (0x80037908) 100% free to play Jukebox!
+    if (!t_in_pause_menu && flag != 0 && t_os_thread_entry == 0x80015C6Cu &&
+        g_gfx_frames.load(std::memory_order_relaxed) >= 10 &&
+        qol::g_menu_open.load(std::memory_order_acquire) &&
+        g_running.load(std::memory_order_acquire)) {
+        pause_menu_with_jukebox(rdram, static_cast<uint32_t>(ctx->r29));
+    }
     uint32_t m = 0;
     int rc = mq_recv(mq, &m, flag != 0);
     if (rc == 0 && msg_ptr != 0) {
@@ -717,6 +862,13 @@ static double g_ai_next_rem_bytes = 0.0;
 static std::chrono::steady_clock::time_point g_ai_last_tp = std::chrono::steady_clock::now();
 static bool g_ai_tp_init = false;
 
+void ce_hle::set_ai_paused(bool paused) {
+    std::lock_guard<std::mutex> lk(g_ai_mtx);
+    g_ai_paused.store(paused, std::memory_order_release);
+    g_ai_last_tp = std::chrono::steady_clock::now();
+    g_ai_tp_init = true;
+}
+
 static void ai_drain_locked() {
     const auto now = std::chrono::steady_clock::now();
     if (!g_ai_tp_init) {
@@ -727,7 +879,7 @@ static void ai_drain_locked() {
     const double dt = std::chrono::duration<double>(now - g_ai_last_tp).count();
     g_ai_last_tp = now;
     if (dt <= 0.0) return;
-    if (qol::g_menu_open.load(std::memory_order_relaxed)) return;
+    if (g_ai_paused.load(std::memory_order_relaxed)) return;
 
     const double byte_rate = static_cast<double>(g_ai_freq.load(std::memory_order_relaxed)) * 4.0;
     double drain = dt * byte_rate;
@@ -883,7 +1035,7 @@ extern "C" void func_8004272C(uint8_t* rdram, recomp_context* ctx) {
     // osSpTaskStartGo(OSTask* tp)
     uint32_t tp = static_cast<uint32_t>(ctx->r4);
     if (tp == 0) tp = g_loaded_task_vram;
-    execute_sp_task(rdram, tp);
+    execute_sp_task(rdram, tp, static_cast<uint32_t>(ctx->r29));
 }
 HLE_NOOP(80042760)  // osSpTaskYield
 HLE_RET0(80042780)  // osSpTaskYielded (0 = finished, not yielded)

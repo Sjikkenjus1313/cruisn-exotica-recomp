@@ -1,4 +1,4 @@
-# Cruis'n Exotica Recomp (v1.0.2)
+# Cruis'n Exotica Recomp (v1.0.3)
 
 A native PC static recompilation of **Cruis'n Exotica (USA, Nintendo 64)** built with [N64Recomp](https://github.com/N64Recomp/N64Recomp), SDL2, OpenGL 3.3 Core, and Mupen64Plus RSP-HLE (`N_Audio`).
 
@@ -6,13 +6,14 @@ A native PC static recompilation of **Cruis'n Exotica (USA, Nintendo 64)** built
 
 ---
 
-## Highlights (v1.0.2)
+## Highlights (v1.0.3)
 
 - **Native 4K UHD & 16:9 Widescreen OpenGL 3.3 Core Renderer** — Supports Cruis'n Exotica's 640×480 Expansion Pak Hi-Res mode and scales cleanly from 240p Classic to **4K UHD (3840×2160)** with **4× MSAA**, 4× directional HD super-resolution, authentic N64 split-TMEM `RGBA32` & `G_RM_XLU_SURF` alpha blending, and custom PNG HD texture packs (`textures/`).
 - **Smooth 60 FPS GPU Motion Interpolation** — Silky 60 FPS motion while preserving authentic N64 gameplay speed, physics, and audio timing (or toggle classic 30 FPS).
 - **Fullscreen by Default** — Launches directly into borderless fullscreen (`F11` or `Alt+Enter` toggles Windowed/Fullscreen; `F12` saves BMP screenshots).
 - **Custom Cruis'n Exotica 3D Metallic 4K Menu** — Bespoke emerald-teal, obsidian, molten-gold & neon sunset metallic interface powered by resolution-independent GPU **SDF fonts** (crisp all the way to 4K UHD).
-- **Live Authentic N64 Music Player (Jukebox)** — Audition all **10 official N64 N_Audio soundtrack tracks** (including *Exotica*, *Speed Loop*, *Funky Sea*, *Booty Shaker*, *Fierce Rave*, and *Caribbean*) directly through the game's real `n_aspMain` audio engine with an animated 24-band metallic equalizer.
+- **Playable Album Music Player (Jukebox)** — Listen to all **10 official N64 N_Audio soundtrack tracks** (including *Exotica*, *Speed Loop*, *Funky Sea*, *Booty Shaker*, *Fierce Rave*, and *Caribbean*) directly through the game's real `n_aspMain` audio engine in **Album Auto-Next** or **Repeat Track** mode (`P`: Play Album, `M`/`R`: Toggle Mode, `Left`/`Right`: Prev/Next) with a live track progress bar, "Up Next" readout, and an animated 24-band metallic equalizer.
+- **v1.0.3 Fixes** — Fixed silent Jukebox playback while the ESC menu was open (unpausing the 2-slot AI DMA FIFO for live Jukebox playback while cleanly pausing the main game thread so the N_Audio thread + `func_80004540` stream full-volume 22,050 Hz stereo music) and upgraded the Jukebox into a continuous **Playable Album** with automatic track-to-track progression, live elapsed/total progress bar, and Album/Repeat mode toggle.
 - **Save-Safe Unlockables Sub-Menu** — Temporarily toggle **All 12 Exotic Worlds (36 Track Segments)**, **All 28 Playable Vehicles (12 Starter + 16 Secret)**, and **Exotic Mode (Default / Wacky / Insane)** via native RAM flags without ever modifying your persistent career `cruisn_exotica.eep` save.
 - **Illustrated "About the Game" Encyclopedia** — 4 tabs covering Exotic Tour history, Riptide Music / N_Audio soundtrack guide, Arcade (1999) vs. N64 (2000) vs. Recomp v1.02 comparison, and full Driving/Stunt/Control instructions with custom 16:9 artwork and auto-captured gameplay previews.
 - **v1.0.2 Fixes** — Authentic N64 partial-screen clear framebuffer preservation (keeping all 4 available cars on top of Car Select permanently visible), non-repeating `G_TEXRECT` UV clamping + 3-pass transparent-RGB cleanup (removing wrap seams and faint boxes on Transmission Select `AUTO`/`MANUAL` and the driving speedometer/gear indicator), and a 2D NTSC CRT black-pedestal toe that unifies the 4-quadrant Automatic & Manual shifter circles into one seamless graphic.
@@ -23,7 +24,7 @@ A native PC static recompilation of **Cruis'n Exotica (USA, Nintendo 64)** built
 
 ## Quick Start (Portable Releases)
 
-1. Download the release archive for your platform (`cruisn-exotica-recomp-v1.0.2-windows-x64.zip` or `cruisn-exotica-recomp-v1.0.2-linux-x64.tar.gz`) from [Releases](https://github.com/Sjikkenjus1313/cruisn-exotica-recomp/releases).
+1. Download the release archive for your platform (`cruisn-exotica-recomp-v1.0.3-windows-x64.zip` or `cruisn-exotica-recomp-v1.0.3-linux-x64.tar.gz`) from [Releases](https://github.com/Sjikkenjus1313/cruisn-exotica-recomp/releases).
 2. Extract the archive and place your legal **Cruis'n Exotica (USA)** ROM (`.z64`, `.v64`, or `.n64`) in the `./rom/` subfolder or alongside `CruisnExotica.exe` / `CruisnExotica`.
 3. Launch `CruisnExotica.exe` (Windows — portable, all 6 runtime DLLs bundled) or `./CruisnExotica` (Linux).
    - You can also specify a custom ROM path: `CruisnExotica --rom /path/to/rom.z64`
