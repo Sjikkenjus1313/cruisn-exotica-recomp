@@ -1,10 +1,52 @@
 {
-  "name": "Cruis'n Exotica Recomp",
-  "version": "1.0.2",
-  "rom_title": "Cruis'n Exotica (USA)",
-  "rom_id": "NXOE",
-  "rom_size": 16777216,
-  "rom_sha256": "d26ecb1b3a3dc965acc1063cc243ab573bf5ffca310e96aff2f6d2265a49f0b1",
-  "gfx_ucode": "F3DEX2 2.08",
-  "audio_ucode": "N_Audio (n_aspMain)"
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Cruis'n Exotica",
+  "wikidata": "Q3005559",
+  "system": "N64",
+  "type": "recomp",
+  "project": "Cruis'n Exotica Recomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux"
+  ],
+  "toolchain": "N64recomp",
+  "approach": "Static recompilation via N64Recomp with native F3DEX2 OpenGL 3.3 renderer (up to 4K UHD, 4x MSAA, 60 FPS interpolation, 16:9 widescreen) and Mupen64Plus RSP-HLE audio",
+  "original": {
+    "region": "USA",
+    "revision": "1.0",
+    "serial": "NUS-NXOE-USA",
+    "sha1": "428f53a060103fd88ebfbdcc032a99caea901e17",
+    "crc32": "867a2ced",
+    "size": 16777216
+  },
+  "maintainers": [
+    {
+      "name": "Sjikkenjus1313",
+      "link": "https://github.com/Sjikkenjus1313"
+    }
+  ],
+  "help": [
+    "Community playtesting and bug reports",
+    "Controller, joystick, and steering wheel testing",
+    "Custom HD texture packs"
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/Sjikkenjus1313/cruisn-exotica-recomp/releases"
+    },
+    {
+      "label": "Issues & Feedback",
+      "url": "https://github.com/Sjikkenjus1313/cruisn-exotica-recomp/issues"
+    }
+  ],
+  "tags": [
+    "racing",
+    "arcade",
+    "widescreen",
+    "60fps",
+    "4k"
+  ],
+  "notes": "Native Windows x64 and Linux x64 static recompilation of Cruis'n Exotica with F3DEX2 OpenGL 3.3 rendering up to 4K UHD + 4x MSAA, Smooth 60 FPS and Authentic 30 FPS modes, 16:9 widescreen, 4x directional HD texture upscaling, Mupen64Plus RSP-HLE stereo audio, playable album jukebox, persistent saves, gamepad support, and a save-safe Unlockables menu. Part of the Cruis'n N64 Trilogy static recompilation series alongside Cruis'n USA and Cruis'n World."
 }
