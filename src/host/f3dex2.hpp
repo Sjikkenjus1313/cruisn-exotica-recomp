@@ -463,11 +463,53 @@ struct State {
         int th = (tile.lrt >= tile.ult) ? (((tile.lrt - tile.ult) >> 2) + 1) : ((tile.maskt > 0) ? (1 << tile.maskt) : 32);
         if (tw <= 0) tw = (tile.masks > 0) ? (1 << tile.masks) : 32;
         if (th <= 0) th = (tile.maskt > 0) ? (1 << tile.maskt) : 32;
+
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        auto uv_at = [&](float px, float py, float& uo, float& vo) {
+            float cs = flip ? (s_start + py * dsdx) : (s_start + px * dsdx);
+            float ct = flip ? (t_start + px * dtdy) : (t_start + py * dtdy);
+            uo = cs * shift_s - uls_f;
+            vo = ct * shift_t - ult_f;
+        };
+        float u00, v00, u10, v10, u11, v11, u01, v01;
+        uv_at(0.0f, 0.0f, u00, v00);
+        uv_at(dx,   0.0f, u10, v10);
+        uv_at(dx,   dy,   u11, v11);
+        uv_at(0.0f, dy,   u01, v01);
+
+        // Crop sub-rectangle sprite/font glyphs out of atlas sheets BEFORE 2x/4x upscaling so
+        // 1-pixel opaque cell-divider grid lines around glyph cells can NEVER bleed into letters!
+        int sub_u = 0, sub_v = 0, sub_w = 0, sub_h = 0;
+        bool cropped_subrect = false;
+        float u_min = std::min({u00, u10, u11, u01});
+        float u_max = std::max({u00, u10, u11, u01});
+        float v_min = std::min({v00, v10, v11, v01});
+        float v_max = std::max({v00, v10, v11, v01});
+        if (u_min >= -0.01f && v_min >= -0.01f &&
+            u_max <= static_cast<float>(tw) + 0.01f && v_max <= static_cast<float>(th) + 0.01f) {
+            int cu0 = std::clamp(static_cast<int>(std::floor(u_min + 0.01f)), 0, tw - 1);
+            int cv0 = std::clamp(static_cast<int>(std::floor(v_min + 0.01f)), 0, th - 1);
+            int cu1 = std::clamp(static_cast<int>(std::ceil(u_max - 0.01f)), cu0 + 1, tw);
+            int cv1 = std::clamp(static_cast<int>(std::ceil(v_max - 0.01f)), cv0 + 1, th);
+            int cw = cu1 - cu0;
+            int ch = cv1 - cv0;
+            if ((cw < tw || ch < th) && cw >= 2 && ch >= 2) {
+                sub_u = cu0; sub_v = cv0; sub_w = cw; sub_h = ch;
+                cropped_subrect = true;
+                u00 -= static_cast<float>(cu0); u10 -= static_cast<float>(cu0);
+                u11 -= static_cast<float>(cu0); u01 -= static_cast<float>(cu0);
+                v00 -= static_cast<float>(cv0); v10 -= static_cast<float>(cv0);
+                v11 -= static_cast<float>(cv0); v01 -= static_cast<float>(cv0);
+            }
+        }
+
         const hd::CachedTex& ctex = hd::g_tex_cache.fetch(
             tile, tw, th, tmem, tlut, tlut_loaded, qol::g_settings,
             [&](int u, int v, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
                 sample_tmem(tile, u, v, r, g, b, a);
-            });
+            },
+            sub_u, sub_v, sub_w, sub_h);
 
         glr::DrawCmd cmd{};
         cmd.mvp_idx = -1;
@@ -479,9 +521,14 @@ struct State {
         cmd.tex_scale = ctex.scale;
         cmd.use_tex = 1;
         cmd.is_cutout = ctex.is_cutout ? 1 : 0;
-        cmd.cms = (edge_clamped && !flip) ? static_cast<uint8_t>(tile.cms | 2u) : tile.cms;
-        cmd.cmt = (edge_clamped &&  flip) ? static_cast<uint8_t>(tile.cmt | 2u) : tile.cmt;
-        cmd.masks = tile.masks; cmd.maskt = tile.maskt;
+        if (cropped_subrect) {
+            cmd.cms = 2u; cmd.cmt = 2u;
+            cmd.masks = 0u; cmd.maskt = 0u;
+        } else {
+            cmd.cms = (edge_clamped && !flip) ? static_cast<uint8_t>(tile.cms | 2u) : tile.cms;
+            cmd.cmt = (edge_clamped &&  flip) ? static_cast<uint8_t>(tile.cmt | 2u) : tile.cmt;
+            cmd.masks = tile.masks; cmd.maskt = tile.maskt;
+        }
         cmd.sc_ulx = scissor_ulx; cmd.sc_uly = scissor_uly;
         cmd.sc_lrx = scissor_lrx; cmd.sc_lry = scissor_lry;
 
@@ -507,20 +554,6 @@ struct State {
         bool force_bl = (othermode_l & 0x4000u) != 0;
         cmd.is_xlu_blend = (zmode == 2u || (force_bl && bl_uses_mem)) ? 1 : 0;
 
-        float dx = x1 - x0;
-        float dy = y1 - y0;
-        auto uv_at = [&](float px, float py, float& uo, float& vo) {
-            float cs = flip ? (s_start + py * dsdx) : (s_start + px * dsdx);
-            float ct = flip ? (t_start + px * dtdy) : (t_start + py * dtdy);
-            uo = cs * shift_s - uls_f;
-            vo = ct * shift_t - ult_f;
-        };
-        float u00, v00, u10, v10, u11, v11, u01, v01;
-        uv_at(0.0f, 0.0f, u00, v00);
-        uv_at(dx,   0.0f, u10, v10);
-        uv_at(dx,   dy,   u11, v11);
-        uv_at(0.0f, dy,   u01, v01);
-
         glr::GlVertex q0{x0, y0, 0.0f, 1.0f, u00, v00, 1, 1, 1, 1};
         glr::GlVertex q1{x1, y0, 0.0f, 1.0f, u10, v10, 1, 1, 1, 1};
         glr::GlVertex q2{x1, y1, 0.0f, 1.0f, u11, v11, 1, 1, 1, 1};
@@ -543,21 +576,11 @@ struct State {
         uint32_t pc = resolve_addr(dl_vram);
         uint32_t end_pc = byte_bounded ? (pc + static_cast<uint32_t>(max_cmds) * 8u) : kRdramSize;
         if (end_pc > kRdramSize) end_pc = kRdramSize;
-        static const bool tex_dbg = (std::getenv("CW_TEX_DBG") != nullptr);
-        const bool log_this = tex_dbg && (frame_count == 2100);
-        int log_budget = 160;
         for (int step = 0; step < max_cmds && pc + 8 <= end_pc; ++step) {
             uint32_t w0 = rd_u32(rdram, pc);
             uint32_t w1 = rd_u32(rdram, pc + 4);
             pc += 8;
             uint8_t op = static_cast<uint8_t>(w0 >> 24);
-            if (log_this && log_budget > 0 &&
-                (op == 0xFD || op == 0xF5 || op == 0xF4 || op == 0xF3 || op == 0xF2 || op == 0xF0 || op == 0xE4 || op == 0xE5 || op == 0xFC || op == 0xE2 || op == 0xE3)) {
-                --log_budget;
-                std::printf("[TEXDBG F%llu d=%d] op=0x%02X w0=0x%08X w1=0x%08X\n",
-                            (unsigned long long)frame_count, depth, op, w0, w1);
-                std::fflush(stdout);
-            }
 
             switch (op) {
                 case 0x00:  // G_NOOP

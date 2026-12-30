@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
     } else if (qol::g_settings.fullscreen) {
         win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
-    SDL_Window* win = SDL_CreateWindow("Cruis'n Exotica Recomp v1.00",
+    SDL_Window* win = SDL_CreateWindow("Cruis'n Exotica Recomp v1.01",
                                        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        init_w, init_h, win_flags);
     if (!win) {
@@ -313,7 +313,18 @@ int main(int argc, char** argv) {
     if (const char* mf = std::getenv("CW_AUTOTEST_FRAMES")) {
         autotest_max_frames = static_cast<uint64_t>(std::max(60, std::atoi(mf)));
     }
-    static constexpr uint64_t kShotMilestones[] = {2500, 2900, 3200, 3500, 3800};
+    std::vector<uint64_t> shot_milestones = {2500, 2900, 3200, 3500, 3800};
+    if (const char* sf = std::getenv("CW_SHOT_FRAMES")) {
+        shot_milestones.clear();
+        const char* p = sf;
+        while (*p) {
+            char* end = nullptr;
+            unsigned long v = std::strtoul(p, &end, 10);
+            if (end == p) break;
+            shot_milestones.push_back(static_cast<uint64_t>(v));
+            p = (*end == ',') ? (end + 1) : end;
+        }
+    }
     size_t next_shot_idx = 0;
     const bool menu_shot_mode = (std::getenv("CW_MENU_SHOT") != nullptr);
     bool menu_shots_done = false;
@@ -398,8 +409,8 @@ int main(int argc, char** argv) {
 
         const bool fast_headless = ce_hle::g_autotest_fast.load(std::memory_order_relaxed);
         bool take_shot = false;
-        if (autotest && cur_scene && next_shot_idx < (sizeof(kShotMilestones) / sizeof(kShotMilestones[0]))) {
-            if (gframes >= kShotMilestones[next_shot_idx]) {
+        if (autotest && cur_scene && next_shot_idx < shot_milestones.size()) {
+            if (gframes >= shot_milestones[next_shot_idx]) {
                 take_shot = true;
                 ++next_shot_idx;
             }

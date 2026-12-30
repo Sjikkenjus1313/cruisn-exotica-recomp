@@ -664,7 +664,7 @@ struct MenuState {
         p.text(ico_x + ico_sz + 14.0f * s, iy + 11.0f * s, 28.0f * s, "CRUIS'N EXOTICA",
                {255, 228, 106, 255}, true);
         p.text(ico_x + ico_sz + 15.0f * s, iy + 43.0f * s, 13.0f * s,
-               "N64 STATIC RECOMPILATION  v1.00   |   PAUSED",
+               "N64 STATIC RECOMPILATION  v1.01   |   PAUSED",
                {92, 248, 222, 255}, true);
 
         // Top-Right 4 Navigation Tab Pills
@@ -1150,7 +1150,7 @@ private:
                 "rides - Forklift, Hearse, Jet Car, Hovercraft, F1, Dragster & Rocket Sled!",
                 "Earn mileage & rank upgrades on persistent 4Kbit EEPROM profiles.",
                 "",
-                "THIS STATIC RECOMPILATION (v1.00):",
+                "THIS STATIC RECOMPILATION (v1.01):",
                 "Native C++ / OpenGL 3.3 Core recompilation with Hi-Res 640x480 support,",
                 "4K UHD 16:9 widescreen, 4x MSAA, 60 FPS motion & live N_Audio jukebox!",
             };
@@ -1236,7 +1236,7 @@ private:
         } else if (about_tab == 2) {
             // TAB 2: ARCADE vs N64 vs RECOMP DIFFERENCES
             draw_chrome_card(p, bx, cy, bw, ch, s);
-            p.text(bx + 18.0f * s, cy + 14.0f * s, 18.5f * s, "ARCADE (1999) vs. NINTENDO 64 (2000) vs. RECOMP v1.00",
+            p.text(bx + 18.0f * s, cy + 14.0f * s, 18.5f * s, "ARCADE (1999) vs. NINTENDO 64 (2000) vs. RECOMP v1.01",
                    {255, 224, 102, 255}, true);
 
             const float tx0 = bx + 16.0f * s;
@@ -1254,7 +1254,7 @@ private:
             p.text(c0, ty0 + 9.0f * s, 13.0f * s, "FEATURE", {255, 224, 102, 255}, true);
             p.text(c1, ty0 + 9.0f * s, 13.0f * s, "1999 ARCADE (MIDWAY)", {150, 238, 228, 255}, true);
             p.text(c2, ty0 + 9.0f * s, 13.0f * s, "2000 N64 (GRATUITOUS)", {150, 238, 228, 255}, true);
-            p.text(c3, ty0 + 9.0f * s, 13.0f * s, "RECOMP v1.00 (PC)", {116, 255, 198, 255}, true);
+            p.text(c3, ty0 + 9.0f * s, 13.0f * s, "RECOMP v1.01 (PC)", {116, 255, 198, 255}, true);
 
             struct DiffRow { const char* f; const char* arc; const char* n64; const char* rec; };
             static constexpr DiffRow kRows[7] = {

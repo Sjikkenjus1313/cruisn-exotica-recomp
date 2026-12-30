@@ -705,15 +705,74 @@ extern "C" void func_8003BEE0(uint8_t* rdram, recomp_context* ctx) {
 }
 
 // --- AI (Audio Interface) ---
+// Hardware-accurate N64 2-slot AI DMA FIFO pacing:
+// Cruis'n Exotica's N_Audio thread (func_80037908 / func_80037C74) queries osAiGetLength()
+// every 60 Hz VI retrace and chooses 184 / 368 / 552 stereo samples depending on remaining
+// DMA bytes. If osAiGetLength() always returned 0, the game panicked and generated 552
+// samples/tick (33,120 Hz into a 22,050 Hz device = 1.50x too fast!).
 static std::atomic<uint32_t> g_ai_freq{22050};
+static std::mutex g_ai_mtx;
+static double g_ai_cur_rem_bytes = 0.0;
+static double g_ai_next_rem_bytes = 0.0;
+static std::chrono::steady_clock::time_point g_ai_last_tp = std::chrono::steady_clock::now();
+static bool g_ai_tp_init = false;
+
+static void ai_drain_locked() {
+    const auto now = std::chrono::steady_clock::now();
+    if (!g_ai_tp_init) {
+        g_ai_last_tp = now;
+        g_ai_tp_init = true;
+        return;
+    }
+    const double dt = std::chrono::duration<double>(now - g_ai_last_tp).count();
+    g_ai_last_tp = now;
+    if (dt <= 0.0) return;
+    if (qol::g_menu_open.load(std::memory_order_relaxed)) return;
+
+    const double byte_rate = static_cast<double>(g_ai_freq.load(std::memory_order_relaxed)) * 4.0;
+    double drain = dt * byte_rate;
+    if (g_ai_cur_rem_bytes > 0.0) {
+        if (drain < g_ai_cur_rem_bytes) {
+            g_ai_cur_rem_bytes -= drain;
+            drain = 0.0;
+        } else {
+            drain -= g_ai_cur_rem_bytes;
+            g_ai_cur_rem_bytes = g_ai_next_rem_bytes;
+            g_ai_next_rem_bytes = 0.0;
+            if (g_ai_cur_rem_bytes > 0.0) {
+                g_ai_cur_rem_bytes = std::max(0.0, g_ai_cur_rem_bytes - drain);
+            }
+        }
+    }
+}
 
 extern "C" void func_8003BF90(uint8_t* rdram, recomp_context* ctx) {
-    // u32 osAiGetLength(void)
+    // u32 osAiGetLength(void) — remaining bytes in active AI DMA buffer (8-byte aligned)
     (void)rdram;
-    ctx->r2 = 0;
+    std::lock_guard<std::mutex> lk(g_ai_mtx);
+    ai_drain_locked();
+    uint32_t rem = static_cast<uint32_t>(std::max(0.0, g_ai_cur_rem_bytes)) & ~7u;
+    ctx->r2 = S32(rem);
 }
-HLE_RET0(8003BFA0)  // osAiGetStatus (0 = FIFO not full)
-HLE_RET0(80046A60)  // __osAiDeviceBusy
+
+extern "C" void func_8003BFA0(uint8_t* rdram, recomp_context* ctx) {
+    // u32 osAiGetStatus(void) — bit 31 = AI_STATUS_FIFO_FULL, bit 30 = AI_STATUS_DMA_BUSY
+    (void)rdram;
+    std::lock_guard<std::mutex> lk(g_ai_mtx);
+    ai_drain_locked();
+    uint32_t st = 0;
+    if (g_ai_cur_rem_bytes > 0.0) st |= 0x40000000u;
+    if (g_ai_cur_rem_bytes > 0.0 && g_ai_next_rem_bytes > 0.0) st |= 0x80000000u;
+    ctx->r2 = S32(st);
+}
+
+extern "C" void func_80046A60(uint8_t* rdram, recomp_context* ctx) {
+    // s32 __osAiDeviceBusy(void)
+    (void)rdram;
+    std::lock_guard<std::mutex> lk(g_ai_mtx);
+    ai_drain_locked();
+    ctx->r2 = (g_ai_cur_rem_bytes > 0.0 && g_ai_next_rem_bytes > 0.0) ? 1 : 0;
+}
 
 extern "C" void func_8003BFB0(uint8_t* rdram, recomp_context* ctx) {
     // u32 osAiSetFrequency(u32 frequency)
@@ -721,6 +780,13 @@ extern "C" void func_8003BFB0(uint8_t* rdram, recomp_context* ctx) {
     uint32_t req = static_cast<uint32_t>(ctx->r4);
     if (req < 8000 || req > 48000) req = 22050;
     g_ai_freq.store(req, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(g_ai_mtx);
+        g_ai_cur_rem_bytes = 0.0;
+        g_ai_next_rem_bytes = 0.0;
+        g_ai_last_tp = std::chrono::steady_clock::now();
+        g_ai_tp_init = true;
+    }
     cw_audio::output().open(req);
     std::printf("[HLE] osAiSetFrequency(%u Hz)\n", req);
     std::fflush(stdout);
@@ -732,6 +798,19 @@ extern "C" void func_8003C0D0(uint8_t* rdram, recomp_context* ctx) {
     uint32_t buf  = static_cast<uint32_t>(ctx->r4);
     uint32_t size = static_cast<uint32_t>(ctx->r5);
     if (buf != 0 && size >= 4 && size <= 0x20000u) {
+        {
+            std::lock_guard<std::mutex> lk(g_ai_mtx);
+            ai_drain_locked();
+            if (g_ai_cur_rem_bytes > 0.0 && g_ai_next_rem_bytes > 0.0) {
+                ctx->r2 = S32(-1);
+                return;
+            }
+            if (g_ai_cur_rem_bytes <= 0.0) {
+                g_ai_cur_rem_bytes = static_cast<double>(size);
+            } else {
+                g_ai_next_rem_bytes = static_cast<double>(size);
+            }
+        }
         cw_audio::output().push_n64_rdram_pcm(rdram, phys_addr(buf), size);
     }
     ctx->r2 = 0;

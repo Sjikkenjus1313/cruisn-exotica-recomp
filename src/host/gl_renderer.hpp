@@ -196,10 +196,14 @@ struct DrawCmd {
     uint8_t is_fillrect = 0;
     uint8_t is_texrect = 0;
     uint8_t is_cutout = 0;
+    uint8_t has_uv_clamp = 0;
+    float uv_clamp[4] = {0, 0, 0, 0};  // (u_min, v_min, u_max, v_max) in native texels for sub-rect sprites
 
     bool can_merge(const DrawCmd& o) const {
         if (mvp_idx != o.mvp_idx || space_mode != o.space_mode || tex_hash != o.tex_hash) return false;
         if (is_fillrect != o.is_fillrect || is_texrect != o.is_texrect || is_cutout != o.is_cutout) return false;
+        if (has_uv_clamp != o.has_uv_clamp) return false;
+        if (has_uv_clamp && std::memcmp(uv_clamp, o.uv_clamp, sizeof(uv_clamp)) != 0) return false;
         if (sc_ulx != o.sc_ulx || sc_uly != o.sc_uly || sc_lrx != o.sc_lrx || sc_lry != o.sc_lry) return false;
         if (cms != o.cms || cmt != o.cmt || masks != o.masks || maskt != o.maskt) return false;
         if (two_cycle != o.two_cycle || copy_mode != o.copy_mode || fog_enabled != o.fog_enabled || use_tex != o.use_tex) return false;
@@ -626,6 +630,7 @@ class Renderer {
     GLint loc_ui_mode = -1;
     GLint loc_ui_tex = -1;
     GLint loc_blit_tex = -1;
+    GLint loc_uv_clamp = -1;
 
     struct UiVert { float x, y, u, v, r, g, b, a; };
     struct UiBatch { uint32_t first, count; int mode; GLuint tex; };
@@ -822,6 +827,7 @@ uniform ivec4 u_flags0;     // (two_cycle, copy_mode, fog_enabled, use_tex)
 uniform ivec4 u_flags1;     // (alpha_cutout, alpha_cvg_sel, cvg_x_alpha, is_xlu_blend)
 uniform ivec4 u_flags2;     // (color_mode, fog_mode, is_fillrect, is_texrect)
 uniform float u_obj_fade;
+uniform vec4 u_uv_clamp;    // (u_min, v_min, u_max, v_max) in native texels when u_max > u_min
 
 out vec4 frag_color;
 
@@ -836,6 +842,24 @@ int wrap_mip(int c, int sz, int cm, int mask_sz) {
     return min(w, sz - 1);
 }
 
+int clamp_or_wrap_x(int c, int sz, int cm, int mask_sz, int sc) {
+    if (u_uv_clamp.z > u_uv_clamp.x) {
+        int lo = clamp(int(floor(u_uv_clamp.x * float(sc) + 0.01)), 0, max(0, sz - 1));
+        int hi = clamp(int(ceil(u_uv_clamp.z * float(sc) - 0.01)) - 1, lo, max(0, sz - 1));
+        return clamp(c, lo, hi);
+    }
+    return wrap_mip(c, sz, cm, mask_sz);
+}
+
+int clamp_or_wrap_y(int c, int sz, int cm, int mask_sz, int sc) {
+    if (u_uv_clamp.w > u_uv_clamp.y) {
+        int lo = clamp(int(floor(u_uv_clamp.y * float(sc) + 0.01)), 0, max(0, sz - 1));
+        int hi = clamp(int(ceil(u_uv_clamp.w * float(sc) - 0.01)) - 1, lo, max(0, sz - 1));
+        return clamp(c, lo, hi);
+    }
+    return wrap_mip(c, sz, cm, mask_sz);
+}
+
 vec4 sample_bilinear_lod(vec2 uv_l0, int lod, int sc) {
     ivec2 msz = textureSize(u_tex, lod);
     vec2 sc_xy = vec2(msz) / vec2(max(1, u_tex_info.x), max(1, u_tex_info.y));
@@ -844,10 +868,10 @@ vec4 sample_bilinear_lod(vec2 uv_l0, int lod, int sc) {
     vec2 f = clamp(p - p0, 0.0, 1.0);
     int ms = (u_wrap.z > 0) ? max(1, int(floor(float((1 << u_wrap.z) * sc) * sc_xy.x + 0.5))) : msz.x;
     int mt = (u_wrap.w > 0) ? max(1, int(floor(float((1 << u_wrap.w) * sc) * sc_xy.y + 0.5))) : msz.y;
-    int u0 = wrap_mip(int(p0.x),     msz.x, u_wrap.x, ms);
-    int u1 = wrap_mip(int(p0.x) + 1, msz.x, u_wrap.x, ms);
-    int v0 = wrap_mip(int(p0.y),     msz.y, u_wrap.y, mt);
-    int v1 = wrap_mip(int(p0.y) + 1, msz.y, u_wrap.y, mt);
+    int u0 = (lod == 0) ? clamp_or_wrap_x(int(p0.x),     msz.x, u_wrap.x, ms, sc) : wrap_mip(int(p0.x),     msz.x, u_wrap.x, ms);
+    int u1 = (lod == 0) ? clamp_or_wrap_x(int(p0.x) + 1, msz.x, u_wrap.x, ms, sc) : wrap_mip(int(p0.x) + 1, msz.x, u_wrap.x, ms);
+    int v0 = (lod == 0) ? clamp_or_wrap_y(int(p0.y),     msz.y, u_wrap.y, mt, sc) : wrap_mip(int(p0.y),     msz.y, u_wrap.y, mt);
+    int v1 = (lod == 0) ? clamp_or_wrap_y(int(p0.y) + 1, msz.y, u_wrap.y, mt, sc) : wrap_mip(int(p0.y) + 1, msz.y, u_wrap.y, mt);
     vec4 c00 = texelFetch(u_tex, ivec2(u0, v0), lod);
     vec4 c10 = texelFetch(u_tex, ivec2(u1, v0), lod);
     vec4 c01 = texelFetch(u_tex, ivec2(u0, v1), lod);
@@ -876,14 +900,14 @@ vec4 sample_bicubic_clean(vec2 uv_l0, int tw, int th, int sc, bool gentle_sprite
 
     int bx = int(p0.x);
     int by = int(p0.y);
-    int ux0 = wrap_mip(bx - 1, tw, u_wrap.x, ms);
-    int ux1 = wrap_mip(bx,     tw, u_wrap.x, ms);
-    int ux2 = wrap_mip(bx + 1, tw, u_wrap.x, ms);
-    int ux3 = wrap_mip(bx + 2, tw, u_wrap.x, ms);
-    int vy0 = wrap_mip(by - 1, th, u_wrap.y, mt);
-    int vy1 = wrap_mip(by,     th, u_wrap.y, mt);
-    int vy2 = wrap_mip(by + 1, th, u_wrap.y, mt);
-    int vy3 = wrap_mip(by + 2, th, u_wrap.y, mt);
+    int ux0 = clamp_or_wrap_x(bx - 1, tw, u_wrap.x, ms, sc);
+    int ux1 = clamp_or_wrap_x(bx,     tw, u_wrap.x, ms, sc);
+    int ux2 = clamp_or_wrap_x(bx + 1, tw, u_wrap.x, ms, sc);
+    int ux3 = clamp_or_wrap_x(bx + 2, tw, u_wrap.x, ms, sc);
+    int vy0 = clamp_or_wrap_y(by - 1, th, u_wrap.y, mt, sc);
+    int vy1 = clamp_or_wrap_y(by,     th, u_wrap.y, mt, sc);
+    int vy2 = clamp_or_wrap_y(by + 1, th, u_wrap.y, mt, sc);
+    int vy3 = clamp_or_wrap_y(by + 2, th, u_wrap.y, mt, sc);
 
     vec4 g00 = texelFetch(u_tex, ivec2(ux0, vy0), 0);
     vec4 g10 = texelFetch(u_tex, ivec2(ux1, vy0), 0);
@@ -961,8 +985,8 @@ vec4 sample_n64_tex(vec2 uv_nat) {
     if (u_tex_info.w == 0) {
         int ms = (u_wrap.z > 0) ? ((1 << u_wrap.z) * sc) : tw;
         int mt = (u_wrap.w > 0) ? ((1 << u_wrap.w) * sc) : th;
-        int ui = wrap_mip(int(floor(uv.x)), tw, u_wrap.x, ms);
-        int vi = wrap_mip(int(floor(uv.y)), th, u_wrap.y, mt);
+        int ui = clamp_or_wrap_x(int(floor(uv.x)), tw, u_wrap.x, ms, sc);
+        int vi = clamp_or_wrap_y(int(floor(uv.y)), th, u_wrap.y, mt, sc);
         return texelFetch(u_tex, ivec2(ui, vi), 0);
     }
 
@@ -1060,7 +1084,7 @@ void main() {
         }
     }
 
-    vec4 tex = vec4(1.0);
+    vec4 tex = vec4(0.0);
     if (u_flags0.w != 0 && u_tex_info.x > 0) {
         tex = sample_n64_tex(v_uv);
     }
@@ -1218,6 +1242,7 @@ void main() {
         loc_flags1 = fn::GetUniformLocation(scene_prog, "u_flags1");
         loc_flags2 = fn::GetUniformLocation(scene_prog, "u_flags2");
         loc_obj_fade = fn::GetUniformLocation(scene_prog, "u_obj_fade");
+        loc_uv_clamp = fn::GetUniformLocation(scene_prog, "u_uv_clamp");
 
         loc_ui_res = fn::GetUniformLocation(ui_prog, "u_res");
         loc_ui_mode = fn::GetUniformLocation(ui_prog, "u_mode");
@@ -1584,6 +1609,11 @@ void main() {
                 fn::Uniform4i(loc_flags0, cmd.two_cycle, cmd.copy_mode, cmd.fog_enabled, cmd.use_tex);
                 fn::Uniform4i(loc_flags1, cmd.alpha_cutout, cmd.alpha_cvg_sel, cmd.cvg_x_alpha, cmd.is_xlu_blend);
                 fn::Uniform4i(loc_flags2, cfg.color_mode, cfg.fog_mode, cmd.is_fillrect, cmd.is_texrect);
+                if (cmd.has_uv_clamp) {
+                    fn::Uniform4f(loc_uv_clamp, cmd.uv_clamp[0], cmd.uv_clamp[1], cmd.uv_clamp[2], cmd.uv_clamp[3]);
+                } else {
+                    fn::Uniform4f(loc_uv_clamp, 0.0f, 0.0f, 0.0f, 0.0f);
+                }
 
                 glDrawArrays(GL_TRIANGLES, static_cast<GLint>(cmd.first_vtx), static_cast<GLsizei>(cmd.vtx_count));
             }

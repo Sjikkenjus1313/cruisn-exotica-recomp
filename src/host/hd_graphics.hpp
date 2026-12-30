@@ -431,13 +431,18 @@ struct TexCache {
     template <typename TileT, typename SampleFn>
     const CachedTex& fetch(const TileT& tile, int w, int h,
                            const uint8_t* tmem, const uint16_t* tlut, bool tlut_loaded,
-                           const qol::Settings& s, SampleFn&& sample_native) {
+                           const qol::Settings& s, SampleFn&& sample_native,
+                           int sub_u = 0, int sub_v = 0, int sub_w = 0, int sub_h = 0) {
         if (cached_detail != s.tex_detail || cached_hd_packs != s.hd_textures) {
             map.clear();
             cached_detail = s.tex_detail;
             cached_hd_packs = s.hd_textures;
             ++tex_gen;
         }
+
+        const bool is_subrect = (sub_w > 0 && sub_h > 0 && (sub_w < w || sub_h < h));
+        const int out_w = is_subrect ? sub_w : w;
+        const int out_h = is_subrect ? sub_h : h;
 
         uint32_t base_bytes = (tile.tmem * 8u) & 0xFFFu;
         uint32_t row_bytes = tile.line * 8u;
@@ -471,6 +476,24 @@ struct TexCache {
         for (; i < span; ++i) {
             content_hash = fnv_mix(content_hash, tmem[(base_bytes + i) & 0xFFFu]);
         }
+        // RGBA32 splits RG into low TMEM (0..0x7FF) and BA into high TMEM (0x800..0xFFF)!
+        // Hash high TMEM as well so RGBA32 textures with identical RG never collide on BA/alpha!
+        if (tile.fmt == 0 && tile.siz == 3) {
+            uint32_t hi_span = std::min<uint32_t>(2048u, span);
+            for (uint32_t hi = 0; hi + 4 <= hi_span; hi += 4) {
+                uint32_t hidx = ((base_bytes + hi) & 0x7FFu) | 0x800u;
+                uint32_t word = 0;
+                if (hidx + 4 <= 4096u) {
+                    std::memcpy(&word, tmem + hidx, 4);
+                } else {
+                    word = uint32_t(tmem[hidx])
+                         | (uint32_t(tmem[((hidx + 1) & 0x7FFu) | 0x800u]) << 8)
+                         | (uint32_t(tmem[((hidx + 2) & 0x7FFu) | 0x800u]) << 16)
+                         | (uint32_t(tmem[((hidx + 3) & 0x7FFu) | 0x800u]) << 24);
+                }
+                content_hash = fnv_mix(content_hash, word);
+            }
+        }
         if (tile.fmt == 2 && tlut_loaded) {
             int p_off = (tile.siz == 0) ? ((tile.pal * 16) & 0xFF) : 0;
             int p_cnt = (tile.siz == 0) ? 16 : 256;
@@ -478,6 +501,11 @@ struct TexCache {
                 uint32_t pair = uint32_t(tlut[(p_off + pi) & 0xFF]) | (uint32_t(tlut[(p_off + pi + 1) & 0xFF]) << 16);
                 content_hash = fnv_mix(content_hash, pair);
             }
+        }
+        if (is_subrect) {
+            content_hash = fnv_mix(content_hash,
+                (uint64_t(sub_u & 0xFFFF) << 48) | (uint64_t(sub_v & 0xFFFF) << 32) |
+                (uint64_t(sub_w & 0xFFFF) << 16) | uint64_t(sub_h & 0xFFFF));
         }
         if (content_hash == 0) content_hash = 1;
 
@@ -489,69 +517,72 @@ struct TexCache {
             return it->second;
         }
 
-        std::vector<uint32_t> native(static_cast<size_t>(w) * h);
+        std::vector<uint32_t> native(static_cast<size_t>(out_w) * out_h);
         bool has_trans = false, has_opaque = false, has_mid = false;
-        for (int v = 0; v < h; ++v) {
-            for (int u = 0; u < w; ++u) {
+        for (int v = 0; v < out_h; ++v) {
+            for (int u = 0; u < out_w; ++u) {
                 uint8_t r = 0, g = 0, b = 0, a = 255;
-                sample_native(u, v, r, g, b, a);
+                sample_native(sub_u + u, sub_v + v, r, g, b, a);
                 if (a <= 16) has_trans = true;
                 else if (a >= 240) has_opaque = true;
                 else has_mid = true;
-                native[static_cast<size_t>(v) * w + u] = pack_rgba(r, g, b, a);
+                native[static_cast<size_t>(v) * out_w + u] = pack_rgba(r, g, b, a);
             }
         }
         const bool is_cutout = has_trans && has_opaque && !has_mid;
 
         // Async background BMP dump (original untouched native pixels)
-        if (s.dump_textures && dumped.insert(content_hash).second) {
+        if (!is_subrect && s.dump_textures && dumped.insert(content_hash).second) {
             char name[96];
             std::snprintf(name, sizeof(name), "textures_dump/%016llx_%dx%d.bmp",
-                          static_cast<unsigned long long>(content_hash), w, h);
-            dump_worker.enqueue(std::string(name), w, h, native);
+                          static_cast<unsigned long long>(content_hash), out_w, out_h);
+            dump_worker.enqueue(std::string(name), out_w, out_h, native);
         }
 
         CachedTex entry;
         entry.hash = gpu_key;
         entry.is_cutout = is_cutout;
         bool loaded_ext = false;
-        if (s.hd_textures) {
+        if (!is_subrect && s.hd_textures) {
             char name[96];
             std::snprintf(name, sizeof(name), "textures/%016llx.bmp", static_cast<unsigned long long>(content_hash));
             loaded_ext = load_bmp_rgba(name, entry);
             if (loaded_ext) {
-                entry.scale = std::max(1, entry.w / std::max(1, w));
+                entry.scale = std::max(1, entry.w / std::max(1, out_w));
             }
         }
 
         if (!loaded_ext) {
-            if (s.tex_detail == qol::DETAIL_ARCADE_HD && w >= 4 && h >= 4 && w <= 256 && h <= 256) {
+            if (has_trans && has_opaque) {
+                bleed_transparent_rgb(native, out_w, out_h);
+            }
+            if (s.tex_detail == qol::DETAIL_ARCADE_HD && out_w >= 4 && out_h >= 4 && out_w <= 256 && out_h <= 256) {
                 // Only de-band opaque smooth gradients (never soften 1-bit cutout text/labels!)
-                if (!is_cutout) deband_5bit_gentle(native, w, h);
+                if (!is_cutout) deband_5bit_gentle(native, out_w, out_h);
                 std::vector<uint32_t> up2;
-                upscale_directional_2x(native, w, h, is_cutout, up2);
-                if (w <= 64 && h <= 64) {
-                    upscale_directional_2x(up2, w * 2, h * 2, is_cutout, entry.pixels);
-                    apply_luma_clarity(entry.pixels, w * 4, h * 4, is_cutout ? 0.60f : 0.35f, is_cutout);
-                    entry.w = w * 4;
-                    entry.h = h * 4;
+                upscale_directional_2x(native, out_w, out_h, is_cutout, up2);
+                if (out_w <= 64 && out_h <= 64) {
+                    upscale_directional_2x(up2, out_w * 2, out_h * 2, is_cutout, entry.pixels);
+                    apply_luma_clarity(entry.pixels, out_w * 4, out_h * 4, is_cutout ? 0.60f : 0.35f, is_cutout);
+                    entry.w = out_w * 4;
+                    entry.h = out_h * 4;
                     entry.scale = 4;
                 } else {
-                    apply_luma_clarity(up2, w * 2, h * 2, is_cutout ? 0.45f : 0.25f, is_cutout);
-                    entry.w = w * 2;
-                    entry.h = h * 2;
+                    apply_luma_clarity(up2, out_w * 2, out_h * 2, is_cutout ? 0.45f : 0.25f, is_cutout);
+                    entry.w = out_w * 2;
+                    entry.h = out_h * 2;
                     entry.scale = 2;
                     entry.pixels = std::move(up2);
                 }
-            } else if (s.tex_detail == qol::DETAIL_CRISP && w >= 4 && h >= 4 && w <= 256 && h <= 256) {
-                upscale_directional_2x(native, w, h, is_cutout, entry.pixels);
-                apply_luma_clarity(entry.pixels, w * 2, h * 2, is_cutout ? 0.40f : 0.25f, is_cutout);
-                entry.w = w * 2;
-                entry.h = h * 2;
+            } else if (s.tex_detail == qol::DETAIL_CRISP && out_w >= 4 && out_h >= 4 && out_w <= 256 && out_h <= 256) {
+                upscale_directional_2x(native, out_w, out_h, is_cutout, entry.pixels);
+                apply_luma_clarity(entry.pixels, out_w * 2, out_h * 2, is_cutout ? 0.40f : 0.25f, is_cutout);
+                entry.w = out_w * 2;
+                entry.h = out_h * 2;
                 entry.scale = 2;
             } else {
-                entry.w = w;
-                entry.h = h;
+                entry.w = out_w;
+                entry.h = out_h;
                 entry.scale = 1;
                 entry.pixels = std::move(native);
             }
