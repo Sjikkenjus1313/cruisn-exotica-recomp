@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
     } else if (qol::g_settings.fullscreen) {
         win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
-    SDL_Window* win = SDL_CreateWindow("Cruis'n Exotica Recomp v1.01",
+    SDL_Window* win = SDL_CreateWindow("Cruis'n Exotica Recomp v1.02",
                                        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        init_w, init_h, win_flags);
     if (!win) {

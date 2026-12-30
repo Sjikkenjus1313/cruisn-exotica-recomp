@@ -224,6 +224,7 @@ struct SceneFrame {
     bool is_legacy = false;
     bool is_racing = false;
     bool interp_ready = false;
+    bool preserve_prev_color = false;
     uint32_t overlay_seg = 3;
     uint32_t tex_gen = 1;
     std::vector<GlVertex> verts;
@@ -235,6 +236,7 @@ struct SceneFrame {
         is_legacy = false;
         is_racing = (seg == 2);
         interp_ready = false;
+        preserve_prev_color = false;
         overlay_seg = seg;
         tex_gen = gen;
         verts.clear();
@@ -631,6 +633,7 @@ class Renderer {
     GLint loc_ui_tex = -1;
     GLint loc_blit_tex = -1;
     GLint loc_uv_clamp = -1;
+    bool have_prev_scene_color = false;
 
     struct UiVert { float x, y, u, v, r, g, b, a; };
     struct UiBatch { uint32_t first, count; int mode; GLuint tex; };
@@ -703,6 +706,7 @@ class Renderer {
                               ? std::min(4, max_hw_samples) : 1;
         if (scene_fbo && fbo_w == w && fbo_h == h && fbo_samples == desired_samples) return;
         destroy_scene_fbos();
+        have_prev_scene_color = false;
 
         fbo_w = w;
         fbo_h = h;
@@ -1151,7 +1155,15 @@ void main() {
     float eased_fade = smoothstep(0.0, 1.0, clamp(u_obj_fade, 0.0, 1.0));
     out_a *= eased_fade * horizon_feather;
     if (out_a <= 0.01) discard;
-    frag_color = vec4(apply_grade(out_rgb, u_flags2.x), out_a);
+    vec3 final_rgb = apply_grade(out_rgb, u_flags2.x);
+    if (u_flags2.w != 0 && u_flags2.x != 2) {
+        // Authentic NTSC CRT 7.5 IRE black-pedestal toe on 2D TEXRECT sprites:
+        // smoothly unifies 5-bit CI4 near-black quantization offsets (e.g. 0x0841 / 0x1081 across
+        // 4-quadrant shifter circles and speedometer tiles) into clean pure black without affecting midtones!
+        float max_c = max(out_rgb.r, max(out_rgb.g, out_rgb.b));
+        final_rgb *= smoothstep(0.066, 0.145, max_c);
+    }
+    frag_color = vec4(final_rgb, out_a);
 }
 )GLSL";
 
@@ -1445,7 +1457,14 @@ void main() {
         glDepthMask(GL_TRUE);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClearDepth(1.0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (frame.preserve_prev_color && have_prev_scene_color && !frame.is_legacy) {
+            // Authentic N64 partial-screen clear (e.g., Car Select preserves top 4 vehicle previews
+            // in the framebuffer while clearing & redrawing only the bottom spinning car half!)
+            glClear(GL_DEPTH_BUFFER_BIT);
+        } else {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+        have_prev_scene_color = !frame.is_legacy;
 
         if (frame.is_legacy && frame.legacy_rgba.size() == 320 * 240) {
             glDisable(GL_DEPTH_TEST);

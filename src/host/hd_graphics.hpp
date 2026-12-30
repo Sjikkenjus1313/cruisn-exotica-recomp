@@ -176,7 +176,7 @@ inline void bleed_transparent_rgb(std::vector<uint32_t>& px, int w, int h) {
     }
     std::vector<uint32_t> next = px;
     std::vector<uint8_t> next_valid = valid;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         bool changed = false;
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
@@ -212,6 +212,11 @@ inline void bleed_transparent_rgb(std::vector<uint32_t>& px, int w, int h) {
         next = px;
         next_valid = valid;
         if (!changed) break;
+    }
+    // Zero RGB on any remaining distant fully-transparent texels so transparent-white (0xFFFE)
+    // can never contribute a bright fringe during upscaling or filtering!
+    for (size_t i = 0; i < n; ++i) {
+        if (!valid[i]) px[i] &= 0xFF000000u;
     }
 }
 
@@ -380,7 +385,7 @@ inline void apply_luma_clarity(std::vector<uint32_t>& px, int w, int h, float st
         const uint32_t* rp = sp + static_cast<size_t>(y + 1 < h ? y + 1 : h - 1) * w;
         uint32_t* ro = dp + static_cast<size_t>(y) * w;
         for (int x = 0; x < w; ++x) {
-            if (!is_cutout && (x < 2 || x >= w - 2 || y < 2 || y >= h - 2)) {
+            if (x < 2 || x >= w - 2 || y < 2 || y >= h - 2) {
                 ro[x] = rc[x];
                 continue;
             }

@@ -121,6 +121,8 @@ struct State {
     uint64_t frame_count = 0;
     uint32_t tri_count = 0;
     uint32_t rect_count = 0;
+    bool     saw_full_fillrect = false;
+    bool     saw_partial_fillrect = false;
     bool     sky_x0_covered[240]{};
     bool     unhandled_logged[256]{};
 
@@ -525,8 +527,10 @@ struct State {
             cmd.cms = 2u; cmd.cmt = 2u;
             cmd.masks = 0u; cmd.maskt = 0u;
         } else {
-            cmd.cms = (edge_clamped && !flip) ? static_cast<uint8_t>(tile.cms | 2u) : tile.cms;
-            cmd.cmt = (edge_clamped &&  flip) ? static_cast<uint8_t>(tile.cmt | 2u) : tile.cmt;
+            const bool clamp_u = (u_min >= -0.01f && u_max <= static_cast<float>(tw) + 0.01f);
+            const bool clamp_v = (v_min >= -0.01f && v_max <= static_cast<float>(th) + 0.01f);
+            cmd.cms = (clamp_u || (edge_clamped && !flip)) ? static_cast<uint8_t>(tile.cms | 2u) : tile.cms;
+            cmd.cmt = (clamp_v || (edge_clamped &&  flip)) ? static_cast<uint8_t>(tile.cmt | 2u) : tile.cmt;
             cmd.masks = tile.masks; cmd.maskt = tile.maskt;
         }
         cmd.sc_ulx = scissor_ulx; cmd.sc_uly = scissor_uly;
@@ -567,6 +571,8 @@ struct State {
             ++frame_count;
             tri_count = 0;
             rect_count = 0;
+            saw_full_fillrect = false;
+            saw_partial_fillrect = false;
             model_sp = 0;
             std::memset(sky_x0_covered, 0, sizeof(sky_x0_covered));
             scissor_ulx = 0; scissor_uly = 0; scissor_lrx = 320; scissor_lry = 240;
@@ -598,6 +604,9 @@ struct State {
                     break;
 
                 case 0xDF:  // G_ENDDL
+                    if (depth == 0) {
+                        glr::g_bridge.working->preserve_prev_color = (saw_partial_fillrect && !saw_full_fillrect);
+                    }
                     return;
 
                 case 0xD5: {  // G_SPECIAL_1 (F3DEX2 2.08 counted sub-DL: 0xD500NNNN <addr>)
@@ -1202,6 +1211,10 @@ struct State {
                             ((fill_color & 0xFFFEu) == 0u) &&
                             ((ulx <= 4 && lrx <= 24) || (ulx >= 296 && lrx >= 316));
                         if (!is_black_overscan && x1 > x0 && y1 > y0) {
+                            if (is_fill_cyc && ulx <= 4 && lrx >= 316) {
+                                if (uly <= 4 && lry >= 232) saw_full_fillrect = true;
+                                else if (uly >= 20 && lry >= 220) saw_partial_fillrect = true;
+                            }
                             glr::DrawCmd cmd{};
                             cmd.mvp_idx = -1;
                             const bool wide_fill = (!glr::g_bridge.frame_has_3d_persp) || (x0 <= 16.0f && x1 >= 304.0f);
